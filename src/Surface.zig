@@ -2443,6 +2443,93 @@ fn copySelectionToClipboards(
     };
 }
 
+/// Format a semantic command action and publish its mixed clipboard payload.
+/// The publisher is injected so the action path can be tested without a GTK
+/// display or host clipboard; it is called exactly once on success.
+fn publishSemanticCommandClipboard(
+    alloc_gpa: Allocator,
+    screen: *terminal.Screen,
+    opts: terminal.formatter.Options,
+    action: input.Binding.Action,
+    context: *anyopaque,
+    publish: *const fn (*anyopaque, []const apprt.ClipboardContent) anyerror!void,
+) !bool {
+    const command = screen.lastCommand() orelse return false;
+    const SemanticCopy = struct {
+        content: terminal.formatter.ScreenFormatter.Content,
+    };
+    const copy: SemanticCopy = switch (action) {
+        .copy_last_command_output => output: {
+            const selection = command.output orelse return false;
+            break :output .{ .content = .{ .semantic_selection = .{
+                .selection = selection,
+                .filter = .output,
+            } } };
+        },
+        .copy_last_command => input_: {
+            const selection = command.input orelse return false;
+            break :input_ .{ .content = .{ .semantic_selection = .{
+                .selection = selection,
+                .filter = .input,
+            } } };
+        },
+        .copy_last_command_with_output => combined: {
+            const command_input = command.input orelse return false;
+            const command_output = command.output orelse break :combined .{ .content = .{ .semantic_selection = .{
+                .selection = command_input,
+                .filter = .input,
+            } } };
+            break :combined .{ .content = .{ .semantic_combined = .{
+                .input = command_input,
+                .output = command_output,
+            } } };
+        },
+        else => unreachable,
+    };
+
+    var arena = ArenaAllocator.init(alloc_gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const ScreenFormatter = terminal.formatter.ScreenFormatter;
+    var writer: std.Io.Writer.Allocating = .init(alloc);
+    var contents_buf: [2]apprt.ClipboardContent = undefined;
+    var contents: std.ArrayList(apprt.ClipboardContent) = .initBuffer(&contents_buf);
+
+    var formatter: ScreenFormatter = .init(screen, opts);
+    formatter.content = copy.content;
+    try formatter.format(&writer.writer);
+    contents.appendAssumeCapacity(.{
+        .mime = "text/plain",
+        .data = try writer.toOwnedSliceSentinel(0),
+    });
+
+    assert(writer.written().len == 0);
+    formatter = .init(screen, opts: {
+        var html_opts = opts;
+        html_opts.emit = .html;
+        html_opts.background = null;
+        html_opts.foreground = null;
+        break :opts html_opts;
+    });
+    formatter.content = copy.content;
+    try formatter.format(&writer.writer);
+    contents.appendAssumeCapacity(.{
+        .mime = "text/html",
+        .data = try writer.toOwnedSliceSentinel(0),
+    });
+
+    try publish(context, contents.items);
+    return true;
+}
+
+fn publishSemanticCommandClipboardToSurface(
+    context: *anyopaque,
+    contents: []const apprt.ClipboardContent,
+) !void {
+    const self: *Surface = @ptrCast(@alignCast(context));
+    try self.rt_surface.setClipboard(.standard, contents, false);
+}
+
 /// Set the active selection and notify the apprt on a genuine state
 /// transition. All selection mutations route through here rather than
 /// `screen.select` directly so the notification fires consistently. To
@@ -5203,39 +5290,22 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             // Alternate-screen applications don't retain shell command
             // semantics and must never be mistaken for primary scrollback.
             if (self.io.terminal.screens.active_key == .alternate) return false;
-            const command = self.io.terminal.screens.active.lastCommand() orelse return false;
-            const SemanticCopy = struct {
-                selection: terminal.Selection,
-                content: terminal.formatter.ScreenFormatter.Content,
-            };
-            const copy: SemanticCopy = switch (action) {
-                .copy_last_command_output => output: {
-                    const selection = command.output orelse return false;
-                    break :output .{ .selection = selection, .content = .{ .semantic_selection = .{ .selection = selection, .filter = .output } } };
+            return try publishSemanticCommandClipboard(
+                self.alloc,
+                self.io.terminal.screens.active,
+                .{
+                    .emit = .plain,
+                    .unwrap = true,
+                    .trim = self.config.clipboard_trim_trailing_spaces,
+                    .codepoint_map = self.config.clipboard_codepoint_map.map.list,
+                    .background = self.io.terminal.colors.background.get(),
+                    .foreground = self.io.terminal.colors.foreground.get(),
+                    .palette = &self.io.terminal.colors.palette.current,
                 },
-                .copy_last_command => input: {
-                    const selection = command.input orelse return false;
-                    break :input .{ .selection = selection, .content = .{ .semantic_selection = .{ .selection = selection, .filter = .input } } };
-                },
-                .copy_last_command_with_output => combine: {
-                    const command_input = command.input orelse return false;
-                    const command_output = command.output orelse break :combine .{
-                        .selection = command_input,
-                        .content = .{ .semantic_selection = .{ .selection = command_input, .filter = .input } },
-                    };
-                    break :combine .{
-                        .selection = terminal.Selection.init(command_input.start(), command_output.end(), false),
-                        .content = .{ .semantic_combined = .{
-                            .input = command_input,
-                            .output = command_output,
-                        } },
-                    };
-                },
-                else => unreachable,
-            };
-
-            try self.copySelectionToClipboards(copy.selection, &.{.standard}, .mixed, copy.content);
-            return true;
+                action,
+                self,
+                publishSemanticCommandClipboardToSurface,
+            );
         },
 
         .copy_url_to_clipboard => {
@@ -6744,6 +6814,66 @@ test "queueIo frees allocated writes in readonly mode" {
         .alloc = testing.allocator,
         .data = data,
     } }, .unlocked);
+}
+
+test "semantic combined clipboard action publishes complete mixed payload once" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    const Capture = struct {
+        calls: usize = 0,
+        content_count: usize = 0,
+        mimes: [2][32]u8 = undefined,
+        mime_lens: [2]usize = undefined,
+        data: [2][256]u8 = undefined,
+        data_lens: [2]usize = undefined,
+
+        fn publish(context: *anyopaque, contents: []const apprt.ClipboardContent) !void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.calls += 1;
+            self.content_count = contents.len;
+            for (contents, 0..) |content, i| {
+                self.mime_lens[i] = content.mime.len;
+                @memcpy(self.mimes[i][0..content.mime.len], content.mime);
+                self.data_lens[i] = content.data.len;
+                @memcpy(self.data[i][0..content.data.len], content.data);
+            }
+        }
+    };
+
+    var screen = try terminal.Screen.init(io, alloc, .{
+        .cols = 40,
+        .rows = 8,
+        .max_scrollback_bytes = 0,
+    });
+    defer screen.deinit();
+
+    screen.cursorSetSemanticContent(.{ .prompt = .initial });
+    try screen.testWriteString("$ ");
+    screen.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try screen.testWriteString("echo \"COMBINED-98765\"\n");
+    screen.cursorSetSemanticContent(.output);
+    try screen.testWriteString("COMBINED-98765");
+
+    var capture: Capture = .{};
+    try testing.expect(try publishSemanticCommandClipboard(
+        alloc,
+        &screen,
+        .{ .emit = .plain, .unwrap = true, .trim = true },
+        .copy_last_command_with_output,
+        &capture,
+        Capture.publish,
+    ));
+    try testing.expectEqual(@as(usize, 1), capture.calls);
+    try testing.expectEqual(@as(usize, 2), capture.content_count);
+    try testing.expectEqualStrings("text/plain", capture.mimes[0][0..capture.mime_lens[0]]);
+    try testing.expectEqualStrings(
+        "echo \"COMBINED-98765\"\nCOMBINED-98765",
+        capture.data[0][0..capture.data_lens[0]],
+    );
+    try testing.expectEqualStrings("text/html", capture.mimes[1][0..capture.mime_lens[1]]);
+    try testing.expect(std.mem.indexOf(u8, capture.data[1][0..capture.data_lens[1]], "echo") != null);
+    try testing.expect(std.mem.indexOf(u8, capture.data[1][0..capture.data_lens[1]], "COMBINED-98765") != null);
 }
 
 test "Mouse.click_state holds every button" {
