@@ -608,6 +608,13 @@ pub const ScreenFormatter = struct {
         /// Emit the content specified by the selection. Null for all.
         /// The selection is inclusive on both ends.
         selection: ?Selection,
+
+        /// Emit a selection while omitting cells outside the requested
+        /// semantic command region.
+        semantic_selection: struct {
+            selection: Selection,
+            filter: SemanticFilter,
+        },
     };
 
     pub const CursorOrigin = struct {
@@ -705,6 +712,15 @@ pub const ScreenFormatter = struct {
                     list_formatter.bottom_right = sel.bottomRight(self.screen);
                     list_formatter.rectangle = sel.rectangle;
                 }
+                try list_formatter.format(writer);
+            },
+
+            .semantic_selection => |semantic| {
+                var list_formatter: PageListFormatter = .init(&self.screen.pages, self.opts);
+                list_formatter.top_left = semantic.selection.topLeft(self.screen);
+                list_formatter.bottom_right = semantic.selection.bottomRight(self.screen);
+                list_formatter.rectangle = semantic.selection.rectangle;
+                list_formatter.semantic_filter = semantic.filter;
                 try list_formatter.format(writer);
             },
         }
@@ -887,6 +903,18 @@ pub const ScreenFormatter = struct {
 };
 
 /// PageList formatter formats multiple pages as represented by a PageList.
+pub const SemanticFilter = enum {
+    input,
+    input_or_output,
+
+    fn matches(self: SemanticFilter, content: Cell.SemanticContent) bool {
+        return switch (self) {
+            .input => content == .input,
+            .input_or_output => content == .input or content == .output,
+        };
+    }
+};
+
 pub const PageListFormatter = struct {
     /// The pagelist to format.
     list: *const PageList,
@@ -902,6 +930,9 @@ pub const PageListFormatter = struct {
     /// If true, the boundaries define a rectangle selection where start_x
     /// and end_x apply to every row, not just the first and last.
     rectangle: bool,
+
+    /// Include only cells whose semantic content matches this filter.
+    semantic_filter: ?SemanticFilter,
 
     /// If non-null, then `map` will contain the Pin of every byte
     /// byte written to the writer offset by the byte index. It is the
@@ -920,6 +951,7 @@ pub const PageListFormatter = struct {
             .top_left = null,
             .bottom_right = null,
             .rectangle = false,
+            .semantic_filter = null,
             .pin_map = null,
         };
     }
@@ -950,6 +982,7 @@ pub const PageListFormatter = struct {
             formatter.end_y = chunk.end - 1;
             formatter.trailing_state = page_state;
             formatter.rectangle = self.rectangle;
+            formatter.semantic_filter = self.semantic_filter;
 
             // For rectangle selection, apply start_x and end_x to all chunks
             if (self.rectangle) {
@@ -1043,6 +1076,9 @@ pub const PageFormatter = struct {
     /// the first and last.
     rectangle: bool,
 
+    /// Include only cells whose semantic content matches this filter.
+    semantic_filter: ?SemanticFilter,
+
     /// If non-null, then `map` will contain the x/y coordinate of every
     /// byte written to the writer offset by the byte index. It is the
     /// caller's responsibility to free the map.
@@ -1090,6 +1126,7 @@ pub const PageFormatter = struct {
             .end_x = null,
             .end_y = null,
             .rectangle = false,
+            .semantic_filter = null,
             .point_map = null,
             .trailing_state = null,
         };
@@ -1358,12 +1395,16 @@ pub const PageFormatter = struct {
                 const cell: *const Cell = &cells_subset[cell_i];
                 const x: size.CellCountInt = @intCast(row_start_x + cell_i);
 
+                if (self.semantic_filter) |filter| {
+                    if (!filter.matches(cell.semantic_content)) continue;
+                }
+
                 // Fast path: runs of simple cells (single codepoint, no
                 // style/hyperlink transitions) are encoded in batches,
                 // avoiding all of the per-cell bookkeeping below. This is
                 // only valid when we have no codepoint map and when our
                 // current style/hyperlink state is known-stable.
-                if (cp_map_empty) fast: {
+                if (self.semantic_filter == null and cp_map_empty) fast: {
                     if (comptime formatStyled(emit)) {
                         if (style_id == invalid_style_id) break :fast;
                     }

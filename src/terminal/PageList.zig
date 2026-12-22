@@ -6189,8 +6189,9 @@ pub fn highlightSemanticContent(
                     // Prompts can be nested in our input for continuation
                     .prompt => {},
 
-                    // Output means we're done
-                    .output => break,
+                    // Unwritten cells default to output. They do not end a
+                    // multiline input region; only actual output text does.
+                    .output => if (p.rowAndCell().cell.hasText()) break,
 
                     .input => result.end = p,
                 }

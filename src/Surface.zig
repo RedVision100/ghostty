@@ -2327,6 +2327,7 @@ fn copySelectionToClipboards(
     sel: terminal.Selection,
     clipboards: []const apprt.Clipboard,
     format: input.Binding.Action.CopyToClipboard,
+    semantic_filter: ?terminal.formatter.SemanticFilter,
 ) !void {
     // Create an arena to simplify memory management here.
     var arena = ArenaAllocator.init(self.alloc);
@@ -2352,7 +2353,10 @@ fn copySelectionToClipboards(
     switch (format) {
         .plain => {
             var formatter: ScreenFormatter = .init(self.io.terminal.screens.active, opts);
-            formatter.content = .{ .selection = sel };
+            formatter.content = if (semantic_filter) |filter|
+                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
+            else
+                .{ .selection = sel };
             try formatter.format(&aw.writer);
             contents.appendAssumeCapacity(.{
                 .mime = "text/plain",
@@ -2366,7 +2370,10 @@ fn copySelectionToClipboards(
                 copy.emit = .vt;
                 break :opts copy;
             });
-            formatter.content = .{ .selection = sel };
+            formatter.content = if (semantic_filter) |filter|
+                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
+            else
+                .{ .selection = sel };
             try formatter.format(&aw.writer);
 
             // Note: We don't apply codepoint mappings to VT format since it contains
@@ -2383,7 +2390,10 @@ fn copySelectionToClipboards(
                 copy.emit = .html;
                 break :opts copy;
             });
-            formatter.content = .{ .selection = sel };
+            formatter.content = if (semantic_filter) |filter|
+                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
+            else
+                .{ .selection = sel };
             try formatter.format(&aw.writer);
 
             // Note: We don't apply codepoint mappings to HTML format since HTML
@@ -2397,7 +2407,10 @@ fn copySelectionToClipboards(
         .mixed => {
             // First, generate plain text with codepoint mappings applied
             var formatter: ScreenFormatter = .init(self.io.terminal.screens.active, opts);
-            formatter.content = .{ .selection = sel };
+            formatter.content = if (semantic_filter) |filter|
+                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
+            else
+                .{ .selection = sel };
             try formatter.format(&aw.writer);
             contents.appendAssumeCapacity(.{
                 .mime = "text/plain",
@@ -2418,7 +2431,10 @@ fn copySelectionToClipboards(
 
                 break :opts copy;
             });
-            formatter.content = .{ .selection = sel };
+            formatter.content = if (semantic_filter) |filter|
+                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
+            else
+                .{ .selection = sel };
             try formatter.format(&aw.writer);
 
             // Note: We don't apply codepoint mappings to HTML format
@@ -2487,6 +2503,7 @@ fn setSelectionAndCopy(self: *Surface, sel: terminal.Selection) !void {
             sel,
             &.{.selection},
             .mixed,
+            null,
         ),
 
         // Only the standard clipboard is set.
@@ -2494,6 +2511,7 @@ fn setSelectionAndCopy(self: *Surface, sel: terminal.Selection) !void {
             sel,
             &.{.standard},
             .mixed,
+            null,
         ),
 
         // Both standard and selection clipboards are set.
@@ -2501,6 +2519,7 @@ fn setSelectionAndCopy(self: *Surface, sel: terminal.Selection) !void {
             sel,
             &.{ .standard, .selection },
             .mixed,
+            null,
         ),
     }
 }
@@ -4251,6 +4270,7 @@ pub fn mouseButtonCallback(
                         sel,
                         &.{.standard},
                         .mixed,
+                        null,
                     );
                 }
 
@@ -4262,6 +4282,7 @@ pub fn mouseButtonCallback(
                     sel,
                     &.{.standard},
                     .mixed,
+                    null,
                 );
                 try self.setSelection(null);
                 try self.queueRender();
@@ -5167,6 +5188,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                     sel,
                     &.{.standard},
                     format,
+                    null,
                 );
 
                 // Clear the selection if configured to do so.
@@ -5184,6 +5206,42 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }
 
             return false;
+        },
+
+        .copy_last_command_output,
+        .copy_last_command_with_output,
+        .copy_last_command,
+        => {
+            self.renderer_state.mutex.lockUncancelable(global.io());
+            defer self.renderer_state.mutex.unlock(global.io());
+
+            // Alternate-screen applications don't retain shell command
+            // semantics and must never be mistaken for primary scrollback.
+            if (self.io.terminal.screens.active_key == .alternate) return false;
+            const command = self.io.terminal.screens.active.lastCommand() orelse return false;
+            const SemanticCopy = struct {
+                selection: terminal.Selection,
+                filter: ?terminal.formatter.SemanticFilter,
+            };
+            const copy: SemanticCopy = switch (action) {
+                .copy_last_command_output => .{ .selection = command.output orelse return false, .filter = null },
+                .copy_last_command => .{ .selection = command.input orelse return false, .filter = .input },
+                .copy_last_command_with_output => combine: {
+                    const command_input = command.input orelse return false;
+                    const command_output = command.output orelse break :combine .{
+                        .selection = command_input,
+                        .filter = .input,
+                    };
+                    break :combine .{
+                        .selection = terminal.Selection.init(command_input.start(), command_output.end(), false),
+                        .filter = .input_or_output,
+                    };
+                },
+                else => unreachable,
+            };
+
+            try self.copySelectionToClipboards(copy.selection, &.{.standard}, .mixed, copy.filter);
+            return true;
         },
 
         .copy_url_to_clipboard => {

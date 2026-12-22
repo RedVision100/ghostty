@@ -3608,6 +3608,34 @@ pub fn selectOutput(self: *Screen, pin: Pin) ?Selection {
     return .init(hl.start, hl.end, false);
 }
 
+/// The retained semantic regions for the most recently executed command.
+/// This relies exclusively on OSC 133 prompt annotations. A pending input
+/// region is deliberately skipped, so it cannot replace the last command.
+pub const LastCommand = struct {
+    input: ?Selection,
+    output: ?Selection,
+};
+
+pub fn lastCommand(self: *Screen) ?LastCommand {
+    if (!self.semantic_prompt.seen) return null;
+
+    var prompts = self.cursor.page_pin.*.promptIterator(.left_up, null);
+    const nearest = prompts.next() orelse return null;
+    const prompt = switch (self.cursor.semantic_content) {
+        // Output can be partial while the command is still running.
+        .output => nearest,
+        // A prompt or input cursor belongs to the next, unexecuted command.
+        .prompt, .input => prompts.next() orelse return null,
+    };
+
+    const input = self.pages.highlightSemanticContent(prompt, .input);
+    const output = self.pages.highlightSemanticContent(prompt, .output);
+    return .{
+        .input = if (input) |v| .init(v.start, v.end, false) else null,
+        .output = if (output) |v| .init(v.start, v.end, false) else null,
+    };
+}
+
 pub const LineIterator = struct {
     screen: *const Screen,
     current: ?Pin = null,
@@ -10907,6 +10935,75 @@ test "Screen: selectOutput" {
             .y = 8,
         } }).?) == null);
     }
+}
+
+test "Screen: lastCommand skips pending input" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 20, .rows = 8, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("$ ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("printf 'done'\n");
+    s.cursorSetSemanticContent(.output);
+    try s.testWriteString("done\n");
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("$ ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("unexecuted");
+
+    const command = s.lastCommand().?;
+    var input = command.input.?;
+    defer input.deinit(&s);
+    var output = command.output.?;
+    defer output.deinit(&s);
+
+    const input_text = try s.selectionString(alloc, .{ .sel = input, .trim = true });
+    defer alloc.free(input_text);
+    try testing.expectEqualStrings("printf 'done'", input_text);
+
+    const output_text = try s.selectionString(alloc, .{ .sel = output, .trim = true });
+    defer alloc.free(output_text);
+    try testing.expectEqualStrings("done", output_text);
+}
+
+test "ScreenFormatter semantic input excludes continuation prompts" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 20, .rows = 8, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("$ ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("printf 'one'\\\n");
+    s.cursorSetSemanticContent(.{ .prompt = .continuation });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("'two'\n");
+    s.cursorSetSemanticContent(.output);
+    try s.testWriteString("done");
+
+    const command = s.lastCommand().?;
+    const raw_input = try s.selectionString(alloc, .{ .sel = command.input.?, .trim = true });
+    defer alloc.free(raw_input);
+    try testing.expectEqualStrings("printf 'one'\\\n> 'two'", raw_input);
+
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    defer aw.deinit();
+    var formatter: ScreenFormatter = .init(&s, .{ .emit = .plain, .unwrap = true, .trim = true });
+    formatter.content = .{ .semantic_selection = .{
+        .selection = command.input.?,
+        .filter = .input,
+    } };
+    try formatter.format(&aw.writer);
+    try testing.expectEqualStrings("printf 'one'\\\n'two'", aw.written());
 }
 
 test "Screen: selectionString basic" {
