@@ -2327,7 +2327,7 @@ fn copySelectionToClipboards(
     sel: terminal.Selection,
     clipboards: []const apprt.Clipboard,
     format: input.Binding.Action.CopyToClipboard,
-    semantic_filter: ?terminal.formatter.SemanticFilter,
+    semantic_content: ?terminal.formatter.ScreenFormatter.Content,
 ) !void {
     // Create an arena to simplify memory management here.
     var arena = ArenaAllocator.init(self.alloc);
@@ -2353,10 +2353,7 @@ fn copySelectionToClipboards(
     switch (format) {
         .plain => {
             var formatter: ScreenFormatter = .init(self.io.terminal.screens.active, opts);
-            formatter.content = if (semantic_filter) |filter|
-                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
-            else
-                .{ .selection = sel };
+            formatter.content = semantic_content orelse .{ .selection = sel };
             try formatter.format(&aw.writer);
             contents.appendAssumeCapacity(.{
                 .mime = "text/plain",
@@ -2370,10 +2367,7 @@ fn copySelectionToClipboards(
                 copy.emit = .vt;
                 break :opts copy;
             });
-            formatter.content = if (semantic_filter) |filter|
-                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
-            else
-                .{ .selection = sel };
+            formatter.content = semantic_content orelse .{ .selection = sel };
             try formatter.format(&aw.writer);
 
             // Note: We don't apply codepoint mappings to VT format since it contains
@@ -2390,10 +2384,7 @@ fn copySelectionToClipboards(
                 copy.emit = .html;
                 break :opts copy;
             });
-            formatter.content = if (semantic_filter) |filter|
-                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
-            else
-                .{ .selection = sel };
+            formatter.content = semantic_content orelse .{ .selection = sel };
             try formatter.format(&aw.writer);
 
             // Note: We don't apply codepoint mappings to HTML format since HTML
@@ -2407,10 +2398,7 @@ fn copySelectionToClipboards(
         .mixed => {
             // First, generate plain text with codepoint mappings applied
             var formatter: ScreenFormatter = .init(self.io.terminal.screens.active, opts);
-            formatter.content = if (semantic_filter) |filter|
-                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
-            else
-                .{ .selection = sel };
+            formatter.content = semantic_content orelse .{ .selection = sel };
             try formatter.format(&aw.writer);
             contents.appendAssumeCapacity(.{
                 .mime = "text/plain",
@@ -2431,10 +2419,7 @@ fn copySelectionToClipboards(
 
                 break :opts copy;
             });
-            formatter.content = if (semantic_filter) |filter|
-                .{ .semantic_selection = .{ .selection = sel, .filter = filter } }
-            else
-                .{ .selection = sel };
+            formatter.content = semantic_content orelse .{ .selection = sel };
             try formatter.format(&aw.writer);
 
             // Note: We don't apply codepoint mappings to HTML format
@@ -5221,26 +5206,35 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             const command = self.io.terminal.screens.active.lastCommand() orelse return false;
             const SemanticCopy = struct {
                 selection: terminal.Selection,
-                filter: ?terminal.formatter.SemanticFilter,
+                content: terminal.formatter.ScreenFormatter.Content,
             };
             const copy: SemanticCopy = switch (action) {
-                .copy_last_command_output => .{ .selection = command.output orelse return false, .filter = null },
-                .copy_last_command => .{ .selection = command.input orelse return false, .filter = .input },
+                .copy_last_command_output => output: {
+                    const selection = command.output orelse return false;
+                    break :output .{ .selection = selection, .content = .{ .semantic_selection = .{ .selection = selection, .filter = .output } } };
+                },
+                .copy_last_command => input: {
+                    const selection = command.input orelse return false;
+                    break :input .{ .selection = selection, .content = .{ .semantic_selection = .{ .selection = selection, .filter = .input } } };
+                },
                 .copy_last_command_with_output => combine: {
                     const command_input = command.input orelse return false;
                     const command_output = command.output orelse break :combine .{
                         .selection = command_input,
-                        .filter = .input,
+                        .content = .{ .semantic_selection = .{ .selection = command_input, .filter = .input } },
                     };
                     break :combine .{
                         .selection = terminal.Selection.init(command_input.start(), command_output.end(), false),
-                        .filter = .input_or_output,
+                        .content = .{ .semantic_combined = .{
+                            .input = command_input,
+                            .output = command_output,
+                        } },
                     };
                 },
                 else => unreachable,
             };
 
-            try self.copySelectionToClipboards(copy.selection, &.{.standard}, .mixed, copy.filter);
+            try self.copySelectionToClipboards(copy.selection, &.{.standard}, .mixed, copy.content);
             return true;
         },
 

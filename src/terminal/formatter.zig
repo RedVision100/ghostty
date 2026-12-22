@@ -615,6 +615,12 @@ pub const ScreenFormatter = struct {
             selection: Selection,
             filter: SemanticFilter,
         },
+
+        /// Emit command input and output as distinct regions separated by one newline.
+        semantic_combined: struct {
+            input: Selection,
+            output: Selection,
+        },
     };
 
     pub const CursorOrigin = struct {
@@ -722,6 +728,23 @@ pub const ScreenFormatter = struct {
                 list_formatter.rectangle = semantic.selection.rectangle;
                 list_formatter.semantic_filter = semantic.filter;
                 try list_formatter.format(writer);
+            },
+
+            .semantic_combined => |combined| {
+                var input_formatter: PageListFormatter = .init(&self.screen.pages, self.opts);
+                input_formatter.top_left = combined.input.topLeft(self.screen);
+                input_formatter.bottom_right = combined.input.bottomRight(self.screen);
+                input_formatter.rectangle = combined.input.rectangle;
+                input_formatter.semantic_filter = .input;
+                try input_formatter.format(writer);
+                try writer.writeAll("\n");
+
+                var output_formatter: PageListFormatter = .init(&self.screen.pages, self.opts);
+                output_formatter.top_left = combined.output.topLeft(self.screen);
+                output_formatter.bottom_right = combined.output.bottomRight(self.screen);
+                output_formatter.rectangle = combined.output.rectangle;
+                output_formatter.semantic_filter = .output;
+                try output_formatter.format(writer);
             },
         }
 
@@ -905,11 +928,13 @@ pub const ScreenFormatter = struct {
 /// PageList formatter formats multiple pages as represented by a PageList.
 pub const SemanticFilter = enum {
     input,
+    output,
     input_or_output,
 
     fn matches(self: SemanticFilter, content: Cell.SemanticContent) bool {
         return switch (self) {
             .input => content == .input,
+            .output => content == .output,
             .input_or_output => content == .input or content == .output,
         };
     }

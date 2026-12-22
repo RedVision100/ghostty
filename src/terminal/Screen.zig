@@ -11006,6 +11006,48 @@ test "ScreenFormatter semantic input excludes continuation prompts" {
     try testing.expectEqualStrings("printf 'one'\\\n'two'", aw.written());
 }
 
+test "ScreenFormatter semantic combined selection includes input and output" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 40, .rows = 8, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("$ ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("echo \"Ghostty clipboard test\"\n");
+    s.cursorSetSemanticContent(.output);
+    try s.testWriteString("Ghostty clipboard test");
+
+    const command = s.lastCommand().?;
+    const input = command.input.?;
+    const output = command.output.?;
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    defer aw.deinit();
+    var formatter: ScreenFormatter = .init(&s, .{ .emit = .plain, .unwrap = true, .trim = true });
+    formatter.content = .{ .semantic_combined = .{
+        .input = input,
+        .output = output,
+    } };
+    try formatter.format(&aw.writer);
+    try testing.expectEqualStrings(
+        "echo \"Ghostty clipboard test\"\nGhostty clipboard test",
+        aw.written(),
+    );
+
+    aw.clearRetainingCapacity();
+    formatter = .init(&s, .{ .emit = .html, .unwrap = true, .trim = true });
+    formatter.content = .{ .semantic_combined = .{
+        .input = input,
+        .output = output,
+    } };
+    try formatter.format(&aw.writer);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "echo") != null);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "Ghostty clipboard test") != null);
+}
+
 test "Screen: selectionString basic" {
     const testing = std.testing;
     const alloc = testing.allocator;
