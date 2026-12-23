@@ -372,6 +372,9 @@ pub const Action = union(enum) {
     ///     representation when pasting.
     copy_to_clipboard: CopyToClipboard,
 
+    /// Copy the retained output of the most recently executed semantic command.
+    copy_last_command_output,
+
     /// Paste the contents of the default clipboard.
     paste_from_clipboard,
 
@@ -1412,6 +1415,7 @@ pub const Action = union(enum) {
             .end_search,
             .reset,
             .copy_to_clipboard,
+            .copy_last_command_output,
             .copy_url_to_clipboard,
             .copy_title_to_clipboard,
             .paste_from_clipboard,
@@ -4607,6 +4611,13 @@ test "parse: copy to clipboard explicit" {
         try testing.expect(binding.action == .copy_to_clipboard);
         try testing.expectEqual(Action.CopyToClipboard.html, binding.action.copy_to_clipboard);
     }
+}
+
+test "parse: copy last command actions" {
+    const testing = std.testing;
+
+    const output = try parseSingle("a=copy_last_command_output");
+    try testing.expect(output.action == .copy_last_command_output);
 }
 
 test "parse: write screen file no format" {

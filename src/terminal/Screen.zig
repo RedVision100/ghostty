@@ -3590,6 +3590,25 @@ pub fn selectOutput(self: *Screen, pin: Pin) ?Selection {
     return .init(hl.start, hl.end, false);
 }
 
+/// Return retained output from the most recently executed command. This relies
+/// exclusively on OSC 133 prompt annotations. A pending input region is
+/// deliberately skipped, so it cannot replace the last command output.
+pub fn lastCommandOutput(self: *Screen) ?Selection {
+    if (!self.semantic_prompt.seen) return null;
+
+    var prompts = self.cursor.page_pin.*.promptIterator(.left_up, null);
+    const nearest = prompts.next() orelse return null;
+    const prompt = switch (self.cursor.semantic_content) {
+        // Output can be partial while the command is still running.
+        .output => nearest,
+        // A prompt or input cursor belongs to the next, unexecuted command.
+        .prompt, .input => prompts.next() orelse return null,
+    };
+
+    const output = self.pages.highlightSemanticContent(prompt, .output) orelse return null;
+    return .init(output.start, output.end, false);
+}
+
 pub const LineIterator = struct {
     screen: *const Screen,
     current: ?Pin = null,
@@ -11091,6 +11110,33 @@ test "Screen: selectOutput" {
             .y = 8,
         } }).?) == null);
     }
+}
+
+test "Screen: lastCommandOutput skips pending input" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 20, .rows = 8, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("$ ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("printf 'done'\n");
+    s.cursorSetSemanticContent(.output);
+    try s.testWriteString("done\n");
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("$ ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("unexecuted");
+
+    var output = s.lastCommandOutput().?;
+    defer output.deinit(&s);
+
+    const output_text = try s.selectionString(alloc, .{ .sel = output, .trim = true });
+    defer alloc.free(output_text);
+    try testing.expectEqualStrings("done", output_text);
 }
 
 test "Screen: selectionString basic" {

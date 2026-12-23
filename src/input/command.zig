@@ -168,6 +168,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Copy the selected text as HTML to the clipboard."),
         } },
 
+        .copy_last_command_output => comptime &.{.{
+            .action = .copy_last_command_output,
+            .title = i18n.N_("Copy Last Command Output"),
+            .description = i18n.N_("Copy retained output from the most recently executed shell command."),
+        }},
+
         .copy_url_to_clipboard => comptime &.{.{
             .action = .copy_url_to_clipboard,
             .title = i18n.N_("Copy URL to Clipboard"),
