@@ -375,14 +375,6 @@ pub const Action = union(enum) {
     /// Copy the retained output of the most recently executed semantic command.
     copy_last_command_output,
 
-    /// Copy the retained input and output of the most recently executed
-    /// semantic command.
-    copy_last_command_with_output,
-
-    /// Copy the retained visible input of the most recently executed semantic
-    /// command.
-    copy_last_command,
-
     /// Paste the contents of the default clipboard.
     paste_from_clipboard,
 
@@ -1401,8 +1393,6 @@ pub const Action = union(enum) {
             .reset,
             .copy_to_clipboard,
             .copy_last_command_output,
-            .copy_last_command_with_output,
-            .copy_last_command,
             .copy_url_to_clipboard,
             .copy_title_to_clipboard,
             .paste_from_clipboard,
@@ -4605,12 +4595,6 @@ test "parse: copy last command actions" {
 
     const output = try parseSingle("a=copy_last_command_output");
     try testing.expect(output.action == .copy_last_command_output);
-
-    const combined = try parseSingle("a=copy_last_command_with_output");
-    try testing.expect(combined.action == .copy_last_command_with_output);
-
-    const command = try parseSingle("a=copy_last_command");
-    try testing.expect(command.action == .copy_last_command);
 }
 
 test "parse: write screen file no format" {

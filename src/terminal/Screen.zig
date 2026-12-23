@@ -3608,15 +3608,10 @@ pub fn selectOutput(self: *Screen, pin: Pin) ?Selection {
     return .init(hl.start, hl.end, false);
 }
 
-/// The retained semantic regions for the most recently executed command.
-/// This relies exclusively on OSC 133 prompt annotations. A pending input
-/// region is deliberately skipped, so it cannot replace the last command.
-pub const LastCommand = struct {
-    input: ?Selection,
-    output: ?Selection,
-};
-
-pub fn lastCommand(self: *Screen) ?LastCommand {
+/// Return retained output from the most recently executed command. This relies
+/// exclusively on OSC 133 prompt annotations. A pending input region is
+/// deliberately skipped, so it cannot replace the last command output.
+pub fn lastCommandOutput(self: *Screen) ?Selection {
     if (!self.semantic_prompt.seen) return null;
 
     var prompts = self.cursor.page_pin.*.promptIterator(.left_up, null);
@@ -3628,12 +3623,8 @@ pub fn lastCommand(self: *Screen) ?LastCommand {
         .prompt, .input => prompts.next() orelse return null,
     };
 
-    const input = self.pages.highlightSemanticContent(prompt, .input);
-    const output = self.pages.highlightSemanticContent(prompt, .output);
-    return .{
-        .input = if (input) |v| .init(v.start, v.end, false) else null,
-        .output = if (output) |v| .init(v.start, v.end, false) else null,
-    };
+    const output = self.pages.highlightSemanticContent(prompt, .output) orelse return null;
+    return .init(output.start, output.end, false);
 }
 
 pub const LineIterator = struct {
@@ -10937,7 +10928,7 @@ test "Screen: selectOutput" {
     }
 }
 
-test "Screen: lastCommand skips pending input" {
+test "Screen: lastCommandOutput skips pending input" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -10956,96 +10947,12 @@ test "Screen: lastCommand skips pending input" {
     s.cursorSetSemanticContent(.{ .input = .clear_explicit });
     try s.testWriteString("unexecuted");
 
-    const command = s.lastCommand().?;
-    var input = command.input.?;
-    defer input.deinit(&s);
-    var output = command.output.?;
+    var output = s.lastCommandOutput().?;
     defer output.deinit(&s);
-
-    const input_text = try s.selectionString(alloc, .{ .sel = input, .trim = true });
-    defer alloc.free(input_text);
-    try testing.expectEqualStrings("printf 'done'", input_text);
 
     const output_text = try s.selectionString(alloc, .{ .sel = output, .trim = true });
     defer alloc.free(output_text);
     try testing.expectEqualStrings("done", output_text);
-}
-
-test "ScreenFormatter semantic input excludes continuation prompts" {
-    const testing = std.testing;
-    const alloc = testing.allocator;
-    const io = testing.io;
-
-    var s = try init(io, alloc, .{ .cols = 20, .rows = 8, .max_scrollback_bytes = 0 });
-    defer s.deinit();
-
-    s.cursorSetSemanticContent(.{ .prompt = .initial });
-    try s.testWriteString("$ ");
-    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
-    try s.testWriteString("printf 'one'\\\n");
-    s.cursorSetSemanticContent(.{ .prompt = .continuation });
-    try s.testWriteString("> ");
-    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
-    try s.testWriteString("'two'\n");
-    s.cursorSetSemanticContent(.output);
-    try s.testWriteString("done");
-
-    const command = s.lastCommand().?;
-    const raw_input = try s.selectionString(alloc, .{ .sel = command.input.?, .trim = true });
-    defer alloc.free(raw_input);
-    try testing.expectEqualStrings("printf 'one'\\\n> 'two'", raw_input);
-
-    var aw: std.Io.Writer.Allocating = .init(alloc);
-    defer aw.deinit();
-    var formatter: ScreenFormatter = .init(&s, .{ .emit = .plain, .unwrap = true, .trim = true });
-    formatter.content = .{ .semantic_selection = .{
-        .selection = command.input.?,
-        .filter = .input,
-    } };
-    try formatter.format(&aw.writer);
-    try testing.expectEqualStrings("printf 'one'\\\n'two'", aw.written());
-}
-
-test "ScreenFormatter semantic combined selection includes input and output" {
-    const testing = std.testing;
-    const alloc = testing.allocator;
-    const io = testing.io;
-
-    var s = try init(io, alloc, .{ .cols = 40, .rows = 8, .max_scrollback_bytes = 0 });
-    defer s.deinit();
-
-    s.cursorSetSemanticContent(.{ .prompt = .initial });
-    try s.testWriteString("$ ");
-    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
-    try s.testWriteString("echo \"Ghostty clipboard test\"\n");
-    s.cursorSetSemanticContent(.output);
-    try s.testWriteString("Ghostty clipboard test");
-
-    const command = s.lastCommand().?;
-    const input = command.input.?;
-    const output = command.output.?;
-    var aw: std.Io.Writer.Allocating = .init(alloc);
-    defer aw.deinit();
-    var formatter: ScreenFormatter = .init(&s, .{ .emit = .plain, .unwrap = true, .trim = true });
-    formatter.content = .{ .semantic_combined = .{
-        .input = input,
-        .output = output,
-    } };
-    try formatter.format(&aw.writer);
-    try testing.expectEqualStrings(
-        "echo \"Ghostty clipboard test\"\nGhostty clipboard test",
-        aw.written(),
-    );
-
-    aw.clearRetainingCapacity();
-    formatter = .init(&s, .{ .emit = .html, .unwrap = true, .trim = true });
-    formatter.content = .{ .semantic_combined = .{
-        .input = input,
-        .output = output,
-    } };
-    try formatter.format(&aw.writer);
-    try testing.expect(std.mem.indexOf(u8, aw.written(), "echo") != null);
-    try testing.expect(std.mem.indexOf(u8, aw.written(), "Ghostty clipboard test") != null);
 }
 
 test "Screen: selectionString basic" {

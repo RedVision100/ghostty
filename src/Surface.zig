@@ -2443,49 +2443,18 @@ fn copySelectionToClipboards(
     };
 }
 
-/// Format a semantic command action and publish its mixed clipboard payload.
+/// Format retained output from the last semantic command and publish it as a
+/// mixed clipboard payload.
 /// The publisher is injected so the action path can be tested without a GTK
 /// display or host clipboard; it is called exactly once on success.
-fn publishSemanticCommandClipboard(
+fn publishLastCommandOutputClipboard(
     alloc_gpa: Allocator,
     screen: *terminal.Screen,
     opts: terminal.formatter.Options,
-    action: input.Binding.Action,
     context: *anyopaque,
     publish: *const fn (*anyopaque, []const apprt.ClipboardContent) anyerror!void,
 ) !bool {
-    const command = screen.lastCommand() orelse return false;
-    const SemanticCopy = struct {
-        content: terminal.formatter.ScreenFormatter.Content,
-    };
-    const copy: SemanticCopy = switch (action) {
-        .copy_last_command_output => output: {
-            const selection = command.output orelse return false;
-            break :output .{ .content = .{ .semantic_selection = .{
-                .selection = selection,
-                .filter = .output,
-            } } };
-        },
-        .copy_last_command => input_: {
-            const selection = command.input orelse return false;
-            break :input_ .{ .content = .{ .semantic_selection = .{
-                .selection = selection,
-                .filter = .input,
-            } } };
-        },
-        .copy_last_command_with_output => combined: {
-            const command_input = command.input orelse return false;
-            const command_output = command.output orelse break :combined .{ .content = .{ .semantic_selection = .{
-                .selection = command_input,
-                .filter = .input,
-            } } };
-            break :combined .{ .content = .{ .semantic_combined = .{
-                .input = command_input,
-                .output = command_output,
-            } } };
-        },
-        else => unreachable,
-    };
+    const output = screen.lastCommandOutput() orelse return false;
 
     var arena = ArenaAllocator.init(alloc_gpa);
     defer arena.deinit();
@@ -2496,7 +2465,10 @@ fn publishSemanticCommandClipboard(
     var contents: std.ArrayList(apprt.ClipboardContent) = .initBuffer(&contents_buf);
 
     var formatter: ScreenFormatter = .init(screen, opts);
-    formatter.content = copy.content;
+    formatter.content = .{ .semantic_selection = .{
+        .selection = output,
+        .filter = .output,
+    } };
     try formatter.format(&writer.writer);
     contents.appendAssumeCapacity(.{
         .mime = "text/plain",
@@ -2511,7 +2483,10 @@ fn publishSemanticCommandClipboard(
         html_opts.foreground = null;
         break :opts html_opts;
     });
-    formatter.content = copy.content;
+    formatter.content = .{ .semantic_selection = .{
+        .selection = output,
+        .filter = .output,
+    } };
     try formatter.format(&writer.writer);
     contents.appendAssumeCapacity(.{
         .mime = "text/html",
@@ -5280,17 +5255,14 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             return false;
         },
 
-        .copy_last_command_output,
-        .copy_last_command_with_output,
-        .copy_last_command,
-        => {
+        .copy_last_command_output => {
             self.renderer_state.mutex.lockUncancelable(global.io());
             defer self.renderer_state.mutex.unlock(global.io());
 
             // Alternate-screen applications don't retain shell command
             // semantics and must never be mistaken for primary scrollback.
             if (self.io.terminal.screens.active_key == .alternate) return false;
-            return try publishSemanticCommandClipboard(
+            return try publishLastCommandOutputClipboard(
                 self.alloc,
                 self.io.terminal.screens.active,
                 .{
@@ -5302,7 +5274,6 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                     .foreground = self.io.terminal.colors.foreground.get(),
                     .palette = &self.io.terminal.colors.palette.current,
                 },
-                action,
                 self,
                 publishSemanticCommandClipboardToSurface,
             );
@@ -6816,7 +6787,7 @@ test "queueIo frees allocated writes in readonly mode" {
     } }, .unlocked);
 }
 
-test "semantic combined clipboard action publishes complete mixed payload once" {
+test "semantic output clipboard action publishes complete mixed payload once" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -6851,29 +6822,25 @@ test "semantic combined clipboard action publishes complete mixed payload once" 
     screen.cursorSetSemanticContent(.{ .prompt = .initial });
     try screen.testWriteString("$ ");
     screen.cursorSetSemanticContent(.{ .input = .clear_explicit });
-    try screen.testWriteString("echo \"COMBINED-98765\"\n");
+    try screen.testWriteString("echo \"OUTPUT-98765\"\n");
     screen.cursorSetSemanticContent(.output);
-    try screen.testWriteString("COMBINED-98765");
+    try screen.testWriteString("OUTPUT-98765");
 
     var capture: Capture = .{};
-    try testing.expect(try publishSemanticCommandClipboard(
+    try testing.expect(try publishLastCommandOutputClipboard(
         alloc,
         &screen,
         .{ .emit = .plain, .unwrap = true, .trim = true },
-        .copy_last_command_with_output,
         &capture,
         Capture.publish,
     ));
     try testing.expectEqual(@as(usize, 1), capture.calls);
     try testing.expectEqual(@as(usize, 2), capture.content_count);
     try testing.expectEqualStrings("text/plain", capture.mimes[0][0..capture.mime_lens[0]]);
-    try testing.expectEqualStrings(
-        "echo \"COMBINED-98765\"\nCOMBINED-98765",
-        capture.data[0][0..capture.data_lens[0]],
-    );
+    try testing.expectEqualStrings("OUTPUT-98765", capture.data[0][0..capture.data_lens[0]]);
     try testing.expectEqualStrings("text/html", capture.mimes[1][0..capture.mime_lens[1]]);
-    try testing.expect(std.mem.indexOf(u8, capture.data[1][0..capture.data_lens[1]], "echo") != null);
-    try testing.expect(std.mem.indexOf(u8, capture.data[1][0..capture.data_lens[1]], "COMBINED-98765") != null);
+    try testing.expect(std.mem.indexOf(u8, capture.data[1][0..capture.data_lens[1]], "OUTPUT-98765") != null);
+    try testing.expect(std.mem.indexOf(u8, capture.data[1][0..capture.data_lens[1]], "echo") == null);
 }
 
 test "Mouse.click_state holds every button" {

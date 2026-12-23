@@ -174,18 +174,6 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Copy retained output from the most recently executed shell command."),
         }},
 
-        .copy_last_command_with_output => comptime &.{.{
-            .action = .copy_last_command_with_output,
-            .title = i18n.N_("Copy Last Command with Output"),
-            .description = i18n.N_("Copy retained visible input and output from the most recently executed shell command."),
-        }},
-
-        .copy_last_command => comptime &.{.{
-            .action = .copy_last_command,
-            .title = i18n.N_("Copy Last Command"),
-            .description = i18n.N_("Copy retained visible input from the most recently executed shell command."),
-        }},
-
         .copy_url_to_clipboard => comptime &.{.{
             .action = .copy_url_to_clipboard,
             .title = i18n.N_("Copy URL to Clipboard"),
