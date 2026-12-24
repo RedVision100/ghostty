@@ -46,6 +46,8 @@ See the [download page](https://ghostty.org/download) on the Ghostty website.
 
 See the [documentation](https://ghostty.org/docs) on the Ghostty website.
 
+This fork also documents its fork-specific [Copy Last Command Output action](docs/red-vision-copy-last-command-output.md). That action is not represented as an official upstream Ghostty release feature.
+
 ## Contributing and Developing
 
 If you have any ideas, issues, etc. regarding Ghostty, or would like to
